@@ -707,4 +707,134 @@ public class UpdateServiceTests
         await using var dbCheck = await dbContextFactory.CreateDbContextAsync();
         Assert.True((await dbCheck.AppVersions.SingleAsync()).Notified);
     }
+
+    [Fact]
+    public async Task CheckAllForUpdates_AutoUpdateTurnedOff_NotifiesButDoesNotUpdate()
+    {
+        var notified = await CheckWithAutoUpdateTurnedOffFor("TestApp");
+
+        Assert.Contains("TestApp", notified);
+        Assert.Equal(["OtherApp"], GetAutoQueuedApps());
+    }
+
+    [Fact]
+    public async Task CheckAllForUpdates_AutoUpdateTurnedOffForSharedImage_DoesNotUpdateEither()
+    {
+        await CheckWithAutoUpdateTurnedOffFor("TestApp", otherImage: "owner/repo:v1.0.7");
+
+        Assert.Empty(GetAutoQueuedApps());
+    }
+
+    [Fact]
+    public async Task CheckAllForUpdates_AutoUpdateTurnedOffInOtherStack_StillUpdates()
+    {
+        await CheckWithAutoUpdateTurnedOffFor(
+            "TestApp",
+            otherImage: "owner/repo:v1.0.7",
+            otherStackId: 2
+        );
+
+        Assert.Equal(["OtherApp"], GetAutoQueuedApps());
+    }
+
+    [Fact]
+    public async Task CheckAllForUpdates_AutoUpdateTurnedBackOn_Updates()
+    {
+        await CheckWithAutoUpdateTurnedOffFor("TestApp", turnBackOn: true);
+
+        Assert.Equal(["OtherApp", "TestApp"], GetAutoQueuedApps());
+    }
+
+    private readonly Dictionary<int, string> _appNames = [];
+
+    private List<string> GetAutoQueuedApps() =>
+        [
+            .. _jobRegistry
+                .GetSnapshot()
+                .OfType<PendingUpdateJob>()
+                .Select(x => _appNames[x.ContainerId])
+                .Order(),
+        ];
+
+    private async Task<List<string>> CheckWithAutoUpdateTurnedOffFor(
+        string disabledApp,
+        string otherImage = "owner/other:v1.0.7",
+        int otherStackId = 1,
+        bool turnBackOn = false
+    )
+    {
+        var stack = Helper.GetTestStack("v1.0.7", "v1.0.8", "owner/repo:v1.0.7");
+        var otherStack = Helper.GetTestStack("v1.0.7", "v1.0.8", otherImage);
+        var app = stack.Apps[0];
+        var otherApp = otherStack.Apps[0];
+        app.GitHubRepo = new("owner", "repo");
+        otherApp.GitHubRepo = new("owner", "other");
+        otherApp.Id = 2;
+        otherApp.Name = "OtherApp";
+        otherApp.StackId = otherStackId;
+
+        foreach (var version in app.NewerVersions.Concat(otherApp.NewerVersions))
+            version.DateDiscovered = DateTime.Now.AddDays(-7);
+
+        _appNames[app.Id] = app.Name;
+        _appNames[otherApp.Id] = otherApp.Name;
+
+        _fileService.Setup(x => x.Exists(It.IsAny<string>())).Returns(true);
+        _fileService
+            .Setup(x => x.ReadAllText(It.IsAny<string>()))
+            .Returns(
+                $"""
+                services:
+                  testapp:
+                    image: owner/repo:v1.0.7
+                  otherapp:
+                    image: {otherImage}
+                """
+            );
+
+        var dbContextFactory = Helper.CreateInMemoryFactory();
+
+        await using (var db = await dbContextFactory.CreateDbContextAsync())
+        {
+            if (otherStackId == stack.Id)
+                stack.Apps.Add(otherApp);
+            else
+            {
+                otherStack.Id = otherStackId;
+                db.Stacks.Add(otherStack);
+            }
+
+            db.Stacks.Add(stack);
+            db.AppSettings.Add(
+                new() { Key = Constants.SettingsKeys.AUTO_UPDATE_ENABLED, Value = "true" }
+            );
+            await db.SaveChangesAsync();
+            await AutoUpdateHelper.SetAutoUpdateDisabled(db, disabledApp, true);
+
+            if (turnBackOn)
+                await AutoUpdateHelper.SetAutoUpdateDisabled(db, disabledApp, false);
+        }
+
+        _versionService
+            .Setup(x => x.GetNewerVersions(It.IsAny<Container>(), It.IsAny<Container[]>()))
+            .ReturnsAsync([]);
+
+        List<string> notified = [];
+        _notificationService
+            .Setup(x =>
+                x.SendNewVersion(
+                    It.IsAny<Container>(),
+                    It.IsAny<List<Container>>(),
+                    It.IsAny<List<AppVersion>>()
+                )
+            )
+            .Callback<Container, List<Container>, List<AppVersion>>(
+                (main, _, _) => notified.Add(main.Name)
+            )
+            .ReturnsAsync(true);
+
+        await CreateUpdateService(dbContextFactory).CheckAllForUpdates();
+
+        return notified;
+    }
 }

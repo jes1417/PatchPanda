@@ -273,6 +273,10 @@ else
                                                     <span class="badge text-bg-info ms-1">Notified</span>
                                                 }
                                             }
+                                            @if (!app.IgnoreContainer && app.IsAutoUpdateDisabled(_autoUpdateSettings))
+                                            {
+                                                <span class="badge text-bg-secondary ms-1" title="Automatic updates are turned off for this container">No auto-update</span>
+                                            }
                                         </td>
                                         <td>@app.TargetImage</td>
                                         <td>
@@ -307,6 +311,7 @@ else
 
 @code {
     private List<ComposeStack>? _composeStacks;
+    private Dictionary<string, string> _autoUpdateSettings = [];
     private bool _isDockerRunning;
     private System.Timers.Timer? _pollTimer;
     private HashSet<int> _selectedAppIds = new();
@@ -334,6 +339,10 @@ else
         _isDockerRunning = true;
 
         using var db = _dbContextFactory.CreateDbContext();
+
+        _autoUpdateSettings = await db.AppSettings
+            .Where(x => x.Key.StartsWith(Constants.SettingsKeys.AUTO_UPDATE_DISABLED_PREFIX))
+            .ToDictionaryAsync(x => x.Key, x => x.Value);
 
         _composeStacks = await db.Stacks
             .Include(x => x.Apps)

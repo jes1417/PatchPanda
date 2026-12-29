@@ -220,9 +220,25 @@ public class UpdateService
             )
             .ToListAsync(cancellationToken);
 
+        var disabledContainers = (await db.Containers.AsNoTracking().ToListAsync(cancellationToken))
+            .Where(x => x.IsAutoUpdateDisabled(settings))
+            .ToList();
+
         foreach (var container in candidates)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            var blocker = container.FindAutoUpdateBlocker(disabledContainers);
+
+            if (blocker is not null)
+            {
+                _logger.LogInformation(
+                    "Not auto-updating {Container}: automatic updates are turned off for {Blocker}",
+                    container.Name,
+                    blocker.Name
+                );
+                continue;
+            }
 
             if (
                 _jobRegistry.GetQueuedUpdateForContainer(container.Id) is not null

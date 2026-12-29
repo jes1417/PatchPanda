@@ -36,6 +36,7 @@ public static class Constants
     {
         public const string AUTO_UPDATE_ENABLED = "AUTO_UPDATE_ENABLED";
         public const string AUTO_UPDATE_DELAY_HOURS = "AUTO_UPDATE_DELAY_HOURS";
+        public const string AUTO_UPDATE_DISABLED_PREFIX = "NO_AUTO_UPDATE:";
         public const string SECURITY_SCANNING_ENABLED = "SECURITY_SCANNING_ENABLED";
     }
 
